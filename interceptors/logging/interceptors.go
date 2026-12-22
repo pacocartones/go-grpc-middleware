@@ -33,9 +33,7 @@ func (c *reporter) PostCall(err error, duration time.Duration) {
 	if !has(c.opts.loggableEvents, FinishCall) {
 		return
 	}
-	// io.EOF is the normal end of a client stream. On the server, err is what the handler returned, and gRPC
-	// sends any non-nil error to the client as a failure.
-	if c.IsClient && errors.Is(err, io.EOF) {
+	if errors.Is(err, io.EOF) {
 		err = nil
 	}
 
