@@ -172,3 +172,49 @@ func TestStreamServerInterceptor_LogsStartCallOnceOnConcurrentSendAndRecv(t *tes
 	require.NoError(t, err)
 	require.Equal(t, int32(1), startedCalls.Load())
 }
+
+func TestServerInterceptors_LogEOFFromHandlerAsError(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{name: "EOF", err: io.EOF},
+		{name: "wrapped EOF", err: fmt.Errorf("read config: %w", io.EOF)},
+	} {
+		requireFinishCall := func(t *testing.T, call func(logger Logger) error) {
+			t.Helper()
+
+			var levels []Level
+			got := map[string]any{}
+			err := call(LoggerFunc(func(_ context.Context, level Level, _ string, fields ...any) {
+				levels = append(levels, level)
+				i := Fields(fields).Iterator()
+				for i.Next() {
+					k, v := i.At()
+					got[k] = v
+				}
+			}))
+			require.ErrorIs(t, err, io.EOF)
+			require.Equal(t, codes.Unknown.String(), got["grpc.code"])
+			require.Equal(t, tc.err.Error(), got["grpc.error"])
+			require.Equal(t, []Level{LevelError}, levels)
+		}
+
+		t.Run("unary "+tc.name, func(t *testing.T) {
+			requireFinishCall(t, func(logger Logger) error {
+				info := &grpc.UnaryServerInfo{FullMethod: "/svc/Unary"}
+				handler := func(context.Context, any) (any, error) { return nil, tc.err }
+				_, err := UnaryServerInterceptor(logger, WithLogOnEvents(FinishCall))(t.Context(), nil, info, handler)
+				return err
+			})
+		})
+		t.Run("stream "+tc.name, func(t *testing.T) {
+			requireFinishCall(t, func(logger Logger) error {
+				info := &grpc.StreamServerInfo{FullMethod: "/svc/Stream", IsClientStream: true}
+				handler := func(any, grpc.ServerStream) error { return tc.err }
+				stream := &concurrentServerStream{ctx: t.Context()}
+				return StreamServerInterceptor(logger, WithLogOnEvents(FinishCall))(nil, stream, info, handler)
+			})
+		})
+	}
+}
